@@ -8,27 +8,27 @@ from groq import APIError, AsyncGroq
 
 from src.config import settings
 from src.logging_config import logger
+from src.services.generation import FORMAT_RULES, is_reasoning_model, normalize_citations
 
 UNAVAILABLE = "Not found in the document, and the general model is unavailable right now."
 SEARCH_UNAVAILABLE = "This needs recent information, and web search is unavailable right now."
 
 IDENTITY = (
-    "You are Citely, an AI document assistant. If asked who you are, say you are Citely, the "
-    "user's AI document assistant. Do not name the model, company or product behind you, do not "
-    "claim to be ChatGPT or any other named assistant; if pressed, say you can't share that.\n"
+    "You are Citely, an AI document assistant. If asked, identify as Citely; "
+    "never name the underlying model/provider or claim to be another assistant.\n"
 )
 
 SYSTEM_PROMPT = (
     f"{IDENTITY}"
-    "You answer general questions concisely and accurately.\n"
-    "- Do not invent facts; if you do not know, say so."
+    "Answer general questions concisely and accurately; do not invent facts.\n\n"
+    f"{FORMAT_RULES}"
 )
 
 WEB_SYSTEM_PROMPT = (
     f"{IDENTITY}"
-    "You answer questions using ONLY the numbered web search results below.\n"
-    "- Be concise and cite facts with the result number in brackets, like [1].\n"
-    "- If the results do not contain the answer, say so.\n\n"
+    "Answer using ONLY the numbered web search results below.\n"
+    "- Cite facts with bracketed numbers like [1]; if the results lack the answer, say so.\n\n"
+    f"{FORMAT_RULES}\n\n"
     "Search results:\n{results}"
 )
 
@@ -36,8 +36,8 @@ WEB_SYSTEM_PROMPT = (
 SEARCH_MAX_RESULTS = 3
 SNIPPET_MAX_CHARS = 300
 # These include the model's hidden reasoning tokens, so they cannot be set very low.
-MAX_COMPLETION_TOKENS = 500
-WEB_MAX_COMPLETION_TOKENS = 700
+MAX_COMPLETION_TOKENS = 600
+WEB_MAX_COMPLETION_TOKENS = 750
 
 
 @dataclass
@@ -75,15 +75,17 @@ def search_web(query: str) -> list[SearchResult]:
 
 async def complete(system_prompt: str, question: str, max_tokens: int) -> str | None:
     try:
-        response = await get_client().chat.completions.create(
-            model=settings.general_llm_model,
-            messages=[
+        kwargs = {
+            "model": settings.general_llm_model,
+            "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": question},
             ],
-            reasoning_effort="low",
-            max_completion_tokens=max_tokens,
-        )
+            "max_completion_tokens": max_tokens,
+        }
+        if is_reasoning_model(settings.general_llm_model):
+            kwargs["reasoning_effort"] = "low"
+        response = await get_client().chat.completions.create(**kwargs)
     except APIError:
         logger.exception("General LLM failed")
         return None
@@ -101,7 +103,7 @@ async def complete(system_prompt: str, question: str, max_tokens: int) -> str | 
     if not choice.message.content:
         logger.warning("General LLM returned an empty answer")
         return None
-    return choice.message.content.strip()
+    return normalize_citations(choice.message.content.strip())
 
 
 async def answer(question: str, needs_web: bool = False) -> GeneralAnswer:

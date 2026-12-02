@@ -60,60 +60,157 @@ const Components = (() => {
     }
   }
 
+  function formatInlineMarkdown(str) {
+    const inlineCodes = [];
+    let out = str.replace(/`([^`]+)`/g, (_, code) => {
+      const idx = inlineCodes.push(`<code>${code}</code>`) - 1;
+      return `@@IC_${idx}@@`;
+    });
+
+    out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+    out = out.replace(/(?:\[(\d+)\]|【(\d+)】)/g, (_, a, b) => {
+      const num = a || b;
+      return `<button type="button" class="citation-badge" onclick="App.scrollToSource(${num})" title="View source evidence #${num}">[${num}]</button>`;
+    });
+
+    return out.replace(/@@IC_(\d+)@@/g, (_, idx) => inlineCodes[Number(idx)]);
+  }
+
+  function parseTableRow(line) {
+    return line
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((cell) => formatInlineMarkdown(cell.trim()));
+  }
+
   /**
    * Lightweight, robust Markdown to HTML converter
-   * Converts citations [1], [2] to clickable badges!
+   * Supports headings, lists (ul/ol), tables, blockquotes, code blocks, and [1] citation badges.
    */
   function renderMarkdown(text) {
     if (!text) return "";
 
-    let html = escapeHtml(text);
-
-    // Code blocks ```code```
-    html = html.replace(/```([\s\S]*?)```/g, (match, code) => {
-      return `<pre><code>${code.trim()}</code></pre>`;
+    const codeBlocks = [];
+    let escaped = escapeHtml(text).replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, _lang, code) => {
+      const idx = codeBlocks.push(`<pre><code>${code.trim()}</code></pre>`) - 1;
+      return `\n@@CB_${idx}@@\n`;
     });
 
-    // Inline code `code`
-    html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+    const lines = escaped.split(/\r?\n/);
+    const blocks = [];
+    const tableSepRe = /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?::?-{2,}:?\s*\|?)?\s*$/;
+    const ulRe = /^\s*[-*]\s+(.+)$/;
+    const olRe = /^\s*\d+\.\s+(.+)$/;
+    const headingRe = /^(#{1,4})\s+(.+)$/;
+    const hrRe = /^\s*(?:---|\*\*\*)\s*$/;
+    const quoteRe = /^\s*&gt;\s?(.*)$/;
+    const cbRe = /^\s*@@CB_(\d+)@@\s*$/;
 
-    // Bold **text**
-    html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) {
+        i++;
+        continue;
+      }
 
-    // Italic *text*
-    html = html.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+      const cbMatch = line.match(cbRe);
+      if (cbMatch) {
+        blocks.push(codeBlocks[Number(cbMatch[1])]);
+        i++;
+        continue;
+      }
 
-    // Headings ### Header
-    html = html.replace(/^### (.*$)/gim, '<h3 class="text-base font-bold mt-3 mb-1">$1</h3>');
-    html = html.replace(/^## (.*$)/gim, '<h2 class="text-lg font-bold mt-4 mb-2">$1</h2>');
-    html = html.replace(/^# (.*$)/gim, '<h1 class="text-xl font-bold mt-4 mb-2">$1</h1>');
+      if (hrRe.test(line)) {
+        blocks.push("<hr/>");
+        i++;
+        continue;
+      }
 
-    // Unordered lists (- or *)
-    html = html.replace(/^\s*[-*]\s+(.+)$/gim, "<li>$1</li>");
-    html = html.replace(/(<li>.*<\/li>)/gms, "<ul>$1</ul>");
+      const hMatch = line.match(headingRe);
+      if (hMatch) {
+        const level = hMatch[1].length;
+        const sizeClass =
+          level === 1
+            ? "text-xl font-bold mt-4 mb-2"
+            : level === 2
+              ? "text-lg font-bold mt-4 mb-2"
+              : "text-base font-bold mt-3 mb-1";
+        blocks.push(`<h${level} class="${sizeClass}">${formatInlineMarkdown(hMatch[2])}</h${level}>`);
+        i++;
+        continue;
+      }
 
-    // Blockquotes > quote
-    html = html.replace(/^\> (.*$)/gim, "<blockquote>$1</blockquote>");
-
-    // Convert double line breaks to paragraphs
-    const paragraphs = html.split(/\n{2,}/);
-    html = paragraphs
-      .map((p) => {
-        p = p.trim();
-        if (!p) return "";
-        if (p.startsWith("<pre>") || p.startsWith("<ul>") || p.startsWith("<h")) {
-          return p;
+      if (line.includes("|") && i + 1 < lines.length && tableSepRe.test(lines[i + 1])) {
+        const headers = parseTableRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+          rows.push(parseTableRow(lines[i]));
+          i++;
         }
-        return `<p>${p.replace(/\n/g, "<br/>")}</p>`;
-      })
-      .join("");
+        const thead = `<thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead>`;
+        const tbody = rows.length
+          ? `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody>`
+          : "";
+        blocks.push(`<div class="table-wrapper"><table>${thead}${tbody}</table></div>`);
+        continue;
+      }
 
-    // Convert citations like [1], [2], [1][2] into interactive badges
-    html = html.replace(/\[(\d+)\]/g, (match, num) => {
-      return `<button type="button" class="citation-badge" onclick="App.scrollToSource(${num})" title="View source evidence #${num}">[${num}]</button>`;
-    });
+      if (ulRe.test(line)) {
+        const items = [];
+        while (i < lines.length && ulRe.test(lines[i])) {
+          items.push(`<li>${formatInlineMarkdown(lines[i].match(ulRe)[1])}</li>`);
+          i++;
+        }
+        blocks.push(`<ul>${items.join("")}</ul>`);
+        continue;
+      }
 
-    return html;
+      if (olRe.test(line)) {
+        const items = [];
+        while (i < lines.length && olRe.test(lines[i])) {
+          items.push(`<li>${formatInlineMarkdown(lines[i].match(olRe)[1])}</li>`);
+          i++;
+        }
+        blocks.push(`<ol>${items.join("")}</ol>`);
+        continue;
+      }
+
+      if (quoteRe.test(line)) {
+        const qLines = [];
+        while (i < lines.length && quoteRe.test(lines[i])) {
+          qLines.push(formatInlineMarkdown(lines[i].match(quoteRe)[1]));
+          i++;
+        }
+        blocks.push(`<blockquote>${qLines.join("<br/>")}</blockquote>`);
+        continue;
+      }
+
+      const pLines = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !cbRe.test(lines[i]) &&
+        !hrRe.test(lines[i]) &&
+        !headingRe.test(lines[i]) &&
+        !ulRe.test(lines[i]) &&
+        !olRe.test(lines[i]) &&
+        !quoteRe.test(lines[i]) &&
+        !(lines[i].includes("|") && i + 1 < lines.length && tableSepRe.test(lines[i + 1]))
+      ) {
+        pLines.push(formatInlineMarkdown(lines[i]));
+        i++;
+      }
+      if (pLines.length) {
+        blocks.push(`<p>${pLines.join("<br/>")}</p>`);
+      }
+    }
+
+    return blocks.join("");
   }
 
   /**
