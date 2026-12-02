@@ -8,33 +8,27 @@ from pydantic import BaseModel, Field
 from src.config import settings
 from src.logging_config import logger
 from src.schemas.query import ChatTurn
+from src.services.generation import is_reasoning_model
+
+MAX_ROUTER_TOKENS = 400
 
 prompt = ChatPromptTemplate.from_messages(
     [
         (
             "system",
-            "You route questions in a document Q&A app. The user has uploaded document(s) "
-            "and is most likely asking about them.\n\n"
-            "Document(s): {filename}\n\n"
-            "Pick one route:\n"
-            "- document_specific: asks for a particular fact, detail or section that could be "
-            "in the document(s). This is the default.\n"
-            "- document_broad: asks about the document(s) as a whole, e.g. a summary, overview, "
-            "key or important points, comparisons, connections, relational concepts across files, main parts, or 'explain this'.\n"
-            "- general: clearly unrelated to the document(s), e.g. other topics, news or current events.\n"
-            "Words like 'this', 'these', 'both', 'between them', 'here', 'it', 'the project', 'the paper' or 'the reports' mean the document(s). "
-            "Asking for an opinion, comparison, or evaluation of the document(s) is document_broad. If unsure, pick document_specific.\n\n"
-            "Recent conversation, oldest first (may be empty):\n{history}\n\n"
-            "Also rewrite the question as one clear, complete English question that makes sense "
-            "without the conversation: replace words like 'this college', 'he', 'it' or 'that' "
-            "with what they refer to in the conversation, fix typos and short forms (e.g. 'imp' "
-            "means 'important'), keep its meaning, keep names and terms as the user wrote them "
-            "(they may be names from the document), and add no facts beyond those references.\n\n"
-            "Also set needs_web. It is true ONLY if a correct answer requires recent or current "
-            "information that changes over time, e.g. today's news, latest versions or releases, "
-            "current prices, weather, scores, or who holds a position now. It is false for "
-            "everything else: greetings, opinions, definitions, explanations, history, and "
-            "established facts a language model already knows.",
+            "Route questions in a document Q&A app. Uploaded document(s): {filename}\n\n"
+            "Choose one route (default: document_specific):\n"
+            "- document_specific: a specific fact, detail, or section in the document(s).\n"
+            "- document_broad: whole-document requests—summaries, overviews, key points, comparisons, "
+            "cross-file connections, evaluations, or 'explain this'.\n"
+            "- general: clearly unrelated to the document(s) (other topics, news, current events).\n"
+            "Words like 'this', 'these', 'both', 'between them', 'here', 'it', 'the project', 'the paper', "
+            "or 'the reports' refer to the document(s).\n\n"
+            "Recent conversation (oldest first):\n{history}\n\n"
+            "Rewrite the question as one self-contained English question: resolve references from history, "
+            "fix typos/abbreviations (e.g. 'imp' -> 'important'), keep user-provided names/terms exact, and add no new facts.\n\n"
+            "Set needs_web=true ONLY for time-sensitive current info (news, latest releases, prices, weather, "
+            "scores, current officeholders); false for greetings, definitions, explanations, history, opinions, and established facts.",
         ),
         ("human", "{question}"),
     ]
@@ -63,7 +57,15 @@ class RouteDecision(BaseModel):
 
 @lru_cache
 def get_router():
-    llm = ChatGroq(model=settings.router_model, api_key=settings.groq_api_key, temperature=0)
+    kwargs = {
+        "model": settings.router_model,
+        "api_key": settings.groq_api_key,
+        "temperature": 0,
+        "max_tokens": MAX_ROUTER_TOKENS,
+    }
+    if is_reasoning_model(settings.router_model):
+        kwargs["reasoning_effort"] = "low"
+    llm = ChatGroq(**kwargs)
     # Strict json_schema: Groq guarantees the output matches (GPT-OSS models); tool calling often broke it.
     # include_raw also returns the API response, which holds the token usage.
     return prompt | llm.with_structured_output(

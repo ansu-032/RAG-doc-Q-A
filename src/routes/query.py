@@ -88,7 +88,11 @@ async def ask_question(
     # Specific and broad questions: search the document(s) with the rewritten question.
     if decision.route != "general":
         hits = await retrieval.search(
-            db, question, file_id=record.id if record else None, session_id=session_id
+            db,
+            question,
+            file_id=record.id if record else None,
+            session_id=session_id,
+            broad=(decision.route == "document_broad"),
         )
         logger.info(
             "Retrieved %d relevant chunk(s), top_score=%s (%d ms)",
@@ -96,9 +100,11 @@ async def ask_question(
             round(hits[0][1], 3) if hits else None,
             elapsed_ms(),
         )
-        # Formulate grounded context passages with document name and page number
+        # Compact source tags save prompt tokens across all retrieved chunks.
         passages = [
-            f"(Document: {filename}, Page: {chunk.page_number or 'N/A'})\n{chunk.content}"
+            f"({filename}, p.{chunk.page_number})\n{chunk.content}"
+            if chunk.page_number
+            else f"({filename})\n{chunk.content}"
             for chunk, _score, filename in hits
         ]
         # With no relevant chunks, answer() returns "not found" without calling the LLM.

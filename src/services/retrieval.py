@@ -15,6 +15,7 @@ async def search(
     file_id: uuid.UUID | None = None,
     session_id: uuid.UUID | None = None,
     file_ids: list[uuid.UUID] | None = None,
+    broad: bool = False,
 ) -> list[tuple[DocumentChunk, float, str]]:
     """Chunks closest to the question, best first, with cosine similarity (0..1) and source filename."""
     vector = await asyncio.to_thread(embed_query, question)
@@ -40,10 +41,9 @@ async def search(
     else:
         return []
 
-    # For multi-document search:
-    # Retrieve top candidates with an expanded limit and ensure balanced representation
-    # across documents so relational queries capture evidence from all uploaded files.
-    expanded_limit = max(settings.top_k * 3, 15)
+    # Expand context only for broad/comparative queries; keep specific queries within top_k
+    # to avoid sending redundant chunks and extra tokens to the LLM.
+    expanded_limit = max(settings.top_k * 3, 15) if broad else max(settings.top_k * 2, 10)
     stmt = stmt.order_by(distance).limit(expanded_limit)
     rows = (await db.execute(stmt)).all()
 
@@ -61,11 +61,12 @@ async def search(
         by_file.setdefault(hit[2], []).append(hit)
 
     balanced_hits: list[tuple[DocumentChunk, float, str]] = []
-    max_total = max(settings.top_k * 2, 8)
+    max_total = max(settings.top_k * 2, 8) if broad else settings.top_k
+    per_file_cap = 3 if broad else (1 if len(by_file) >= max_total else 2)
 
     # Take top chunks from each file to guarantee multi-document coverage
     for _fn, f_hits in by_file.items():
-        balanced_hits.extend(f_hits[:3])
+        balanced_hits.extend(f_hits[:per_file_cap])
 
     # Fill remainder with highest scoring chunks
     included_ids = {h[0].id for h in balanced_hits}
